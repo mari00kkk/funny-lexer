@@ -2,8 +2,9 @@
 
 ## Структура
 
-- `verification/request_response.smv` — исходная модель.
-- `cmd/verify` — небольшой Go-запускатель NuSMV; сохраняет вывод.
+- `verification/request_response.smv` - исходная модель.
+- `cmd/verify` - небольшой Go-запускатель NuSMV; сохраняет вывод.
+- `build/hw5/request_response.smv.log` - логи
 
 
 ## Запуск

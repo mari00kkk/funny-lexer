@@ -1,0 +1,85 @@
+*** This is NuSMV 2.6.0 (compiled on Wed Oct 14 15:36:56 2015)
+*** Enabled addons are: compass
+*** For more information on NuSMV see <http://nusmv.fbk.eu>
+*** or email to <nusmv-users@list.fbk.eu>.
+*** Please report bugs to <Please report bugs to <nusmv-users@fbk.eu>>
+
+*** Copyright (c) 2010-2014, Fondazione Bruno Kessler
+
+*** This version of NuSMV is linked to the CUDD library version 2.4.1
+*** Copyright (c) 1995-2004, Regents of the University of Colorado
+
+*** This version of NuSMV is linked to the MiniSat SAT solver. 
+*** See http://minisat.se/MiniSat.html
+*** Copyright (c) 2003-2006, Niklas Een, Niklas Sorensson
+*** Copyright (c) 2007-2010, Niklas Sorensson
+
+-- specification AG (response_received -> AX idle_state)  is true
+-- specification AG (error_state -> AX error_state)  is true
+-- specification AG ((waiting_timeout & retries = 2) -> AX error_state)  is true
+-- specification EF response_received  is true
+-- specification AG (request_sent -> AF (response_received | error_state))  is true
+-- specification  G (request_sent ->  F response_received)  is false
+-- as demonstrated by the following execution sequence
+Trace Description: LTL Counterexample 
+Trace Type: Counterexample 
+  -> State: 1.1 <-
+    state = idle
+    retries = 0
+    drop = FALSE
+    error_state = FALSE
+    waiting_timeout = FALSE
+    response_received = FALSE
+    server_processing = FALSE
+    request_sent = FALSE
+    idle_state = TRUE
+  -> State: 1.2 <-
+    state = request
+    request_sent = TRUE
+    idle_state = FALSE
+  -> State: 1.3 <-
+    state = processing
+    drop = TRUE
+    server_processing = TRUE
+    request_sent = FALSE
+  -> State: 1.4 <-
+    state = timeout
+    drop = FALSE
+    waiting_timeout = TRUE
+    server_processing = FALSE
+  -> State: 1.5 <-
+    state = request
+    retries = 1
+    waiting_timeout = FALSE
+    request_sent = TRUE
+  -> State: 1.6 <-
+    state = processing
+    drop = TRUE
+    server_processing = TRUE
+    request_sent = FALSE
+  -> State: 1.7 <-
+    state = timeout
+    drop = FALSE
+    waiting_timeout = TRUE
+    server_processing = FALSE
+  -> State: 1.8 <-
+    state = request
+    retries = 2
+    waiting_timeout = FALSE
+    request_sent = TRUE
+  -> State: 1.9 <-
+    state = processing
+    drop = TRUE
+    server_processing = TRUE
+    request_sent = FALSE
+  -> State: 1.10 <-
+    state = timeout
+    drop = FALSE
+    waiting_timeout = TRUE
+    server_processing = FALSE
+  -- Loop starts here
+  -> State: 1.11 <-
+    state = error
+    error_state = TRUE
+    waiting_timeout = FALSE
+  -> State: 1.12 <-
