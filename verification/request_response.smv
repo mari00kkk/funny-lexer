@@ -1,0 +1,55 @@
+MODULE main
+
+VAR
+  state : {idle, request, processing, ack, timeout, error};
+
+  -- Количество повторных отправок
+  retries : 0..2;
+
+  drop : boolean;
+
+ASSIGN
+  init(state) := idle;
+  init(retries) := 0;
+  init(drop) := FALSE;
+
+  next(drop) := {TRUE, FALSE};
+
+  next(state) :=
+    case
+      state = idle : request;
+      state = request & drop : timeout;
+      state = request : processing;
+      state = processing & drop : timeout;
+      state = processing : ack;
+      state = ack : idle;
+      state = timeout & retries < 2 : request;
+      state = timeout & retries = 2 : error;
+
+      state = error : error;
+    esac;
+
+  next(retries) :=
+    case
+      state = idle : 0;
+      state = timeout & retries < 2 : retries + 1;
+      TRUE : retries;
+    esac;
+
+DEFINE
+  idle_state       := state = idle;
+  request_sent     := state = request;
+  server_processing := state = processing;
+  response_received := state = ack;
+  waiting_timeout  := state = timeout;
+  error_state      := state = error;
+
+
+SPEC AG (response_received -> AX idle_state)
+SPEC AG (error_state -> AX error_state)
+SPEC AG (waiting_timeout & retries = 2 -> AX error_state)
+
+SPEC EF response_received
+SPEC AG (request_sent -> AF (response_received | error_state))
+
+LTLSPEC G (request_sent -> F response_received)
