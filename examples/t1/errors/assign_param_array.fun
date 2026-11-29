@@ -1,0 +1,6 @@
+f(a: int[])
+returns r: int
+{
+    a[0] = 1;
+    r = a[0];
+}

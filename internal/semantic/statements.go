@@ -2,6 +2,7 @@ package semantic
 
 import (
 	"fmt"
+
 	"funny-lexer/internal/ast"
 )
 
@@ -48,9 +49,10 @@ func (a *Analyzer) checkStatement(st ast.Statement) {
 	case ast.Assume:
 		a.checkPredicate(s.Predicate)
 	default:
-		a.add(fmt.Sprintf("unsupported statement node %T", st))
+		a.add(st.Position(), fmt.Sprintf("unsupported statement node %T", st))
 	}
 }
+
 func (a *Analyzer) checkAssignment(s *ast.Assignment) {
 	vals := make([]Type, len(s.Value))
 	multiReturns := []Type(nil)
@@ -58,15 +60,7 @@ func (a *Analyzer) checkAssignment(s *ast.Assignment) {
 		if call, ok := s.Value[0].(*ast.CallExpr); ok {
 			sym, found := a.global.lookup(call.Name)
 			if found && sym.Kind == FunctionSymbol {
-				if len(call.Args) != len(sym.Parameters) {
-					a.add(fmt.Sprintf("call %q expects %d arguments, got %d", call.Name, len(sym.Parameters), len(call.Args)))
-				}
-				for i, arg := range call.Args {
-					got := a.checkExpr(arg)
-					if i < len(sym.Parameters) && !compatible(sym.Parameters[i], got) {
-						a.add(fmt.Sprintf("argument %d of %q: expected %s, got %s", i+1, call.Name, sym.Parameters[i], got))
-					}
-				}
+				a.checkArgs("call", call.Name, call.Pos, sym.Parameters, call.Args)
 				multiReturns = sym.Returns
 			} else {
 				vals[0] = a.checkExpr(s.Value[0])
@@ -81,7 +75,7 @@ func (a *Analyzer) checkAssignment(s *ast.Assignment) {
 	}
 	if multiReturns != nil {
 		if len(multiReturns) != len(s.Variables) {
-			a.add(fmt.Sprintf("function returns %d values, assignment has %d targets", len(multiReturns), len(s.Variables)))
+			a.add(s.Pos, fmt.Sprintf("function returns %d values, assignment has %d targets", len(multiReturns), len(s.Variables)))
 		}
 		for i, x := range s.Variables {
 			if i < len(multiReturns) {
@@ -91,60 +85,59 @@ func (a *Analyzer) checkAssignment(s *ast.Assignment) {
 		return
 	}
 	if len(s.Variables) != len(vals) {
-		a.add(fmt.Sprintf("assignment has %d targets and %d values", len(s.Variables), len(vals)))
+		a.add(s.Pos, fmt.Sprintf("assignment has %d targets and %d values", len(s.Variables), len(vals)))
 		return
 	}
 	for i, x := range s.Variables {
 		a.assignTarget(x, vals[i])
 	}
 }
+
 func (a *Analyzer) assignTarget(target ast.Expr, value Type) {
 	switch t := target.(type) {
 	case *ast.VariableExpr:
-		a.assignVariable(t.Name, value)
+		a.assignVariable(t.Name, value, t.Pos)
 
 		if s, ok := a.scope.lookup(t.Name); ok {
 			a.result.Types[target] = s.Type
 		}
 
 	case ast.VariableExpr:
-		a.assignVariable(t.Name, value)
-
-		if s, ok := a.scope.lookup(t.Name); ok {
-			a.result.Types[target] = s.Type
-		}
+		a.assignTarget(&t, value)
 
 	case *ast.ArrayAccessExpr:
 		s, ok := a.scope.lookup(t.Array)
-		if !ok {
-			a.add(fmt.Sprintf("undefined array %q", t.Array))
-		} else if s.Type != IntArray && s.Type != Unknown {
-			a.add(fmt.Sprintf(
-				"cannot index non-array %q of type %s",
-				t.Array, s.Type,
-			))
+		switch {
+		case !ok:
+			a.add(t.Pos, fmt.Sprintf("undefined array %q", t.Array))
+		case s.Kind != VariableSymbol:
+			a.add(t.Pos, fmt.Sprintf("%q is not assignable", t.Array))
+		case s.Type != IntArray && s.Type != Unknown:
+			a.add(t.Pos, fmt.Sprintf("cannot index non-array %q of type %s", t.Array, s.Type))
+		case s.Param:
+			// массивы неизменяемы (ImmutableIntArray); a[i] = v означает «a = a.with(i, v)»,
+			// то есть запись в переменную — а параметры доступны только для чтения
+			a.add(t.Pos, fmt.Sprintf("cannot modify element of parameter array %q: parameters are read-only", t.Array))
 		}
 
 		idx := a.checkExpr(t.Index)
 		if !compatible(Int, idx) {
-			a.add(fmt.Sprintf("array index must be int, got %s", idx))
+			a.add(t.Index.Position(), fmt.Sprintf("array index must be int, got %s", idx))
 		}
 
 		if !compatible(Int, value) {
-			a.add(fmt.Sprintf(
-				"array element assignment expects int, got %s",
-				value,
-			))
+			a.add(t.Pos, fmt.Sprintf("array element assignment expects int, got %s", value))
 		}
 
 	case ast.ArrayAccessExpr:
 		a.assignTarget(&t, value)
 
 	default:
-		a.add(fmt.Sprintf("invalid assignment target %T", target))
+		a.add(target.Position(), fmt.Sprintf("invalid assignment target %T", target))
 	}
 }
-func (a *Analyzer) assignVariable(name string, value Type) {
+
+func (a *Analyzer) assignVariable(name string, value Type, pos ast.Pos) {
 	if name == "" {
 		return
 	}
@@ -152,9 +145,13 @@ func (a *Analyzer) assignVariable(name string, value Type) {
 	s, ok := a.scope.lookup(name)
 
 	if !ok {
-		// нельзя вывести тип из ошибочноо выражения
+		// нельзя вывести тип из ошибочного выражения
 		inferredType := value
 		if value == Invalid || value == Unknown {
+			inferredType = Unknown
+		}
+		if inferredType == Bool {
+			a.add(pos, fmt.Sprintf("cannot assign bool to %q: variables hold int or int[]", name))
 			inferredType = Unknown
 		}
 
@@ -164,11 +161,17 @@ func (a *Analyzer) assignVariable(name string, value Type) {
 			Type:     inferredType,
 			Inferred: true,
 		}
+		a.recordVar(name, inferredType, pos)
 		return
 	}
 
 	if s.Kind != VariableSymbol {
-		a.add(fmt.Sprintf("%q is not assignable", name))
+		a.add(pos, fmt.Sprintf("%q is not assignable", name))
+		return
+	}
+
+	if s.Param {
+		a.add(pos, fmt.Sprintf("cannot assign to parameter %q: parameters are read-only", name))
 		return
 	}
 
@@ -176,6 +179,10 @@ func (a *Analyzer) assignVariable(name string, value Type) {
 		// выводим тип только из корректного выражения,
 		// тип которого действительно известен
 		if value == Unknown || value == Invalid {
+			return
+		}
+		if value == Bool {
+			a.add(pos, fmt.Sprintf("cannot assign bool to %q: variables hold int or int[]", name))
 			return
 		}
 
@@ -189,17 +196,34 @@ func (a *Analyzer) assignVariable(name string, value Type) {
 				break
 			}
 		}
+		a.recordVar(name, value, pos)
 
 		return
 	}
 
 	if !compatible(s.Type, value) {
-		a.add(fmt.Sprintf(
+		a.add(pos, fmt.Sprintf(
 			"cannot assign %s to %q of type %s",
 			value, name, s.Type,
 		))
 	}
 }
+
+// operandsAreInt проверяет операнды сравнения в исполняемом условии.
+func (a *Analyzer) checkComparison(op string, left, right ast.Expr, pos ast.Pos, strictOperands bool) {
+	l, r := a.checkExpr(left), a.checkExpr(right)
+	if !compatible(l, r) {
+		a.add(pos, fmt.Sprintf("comparison %s has incompatible operands %s and %s", op, l, r))
+	}
+	isOrder := op == "<" || op == "<=" || op == ">" || op == ">="
+	if isOrder && (l != Int || r != Int) {
+		a.add(pos, fmt.Sprintf("operator %s requires int operands", op))
+	} else if strictOperands && compatible(l, r) && (l == IntArray || r == IntArray || l == Bool || r == Bool) {
+		// в исполняемом коде сравниваются только целые числа
+		a.add(pos, fmt.Sprintf("comparison %s in executable code requires int operands, got %s and %s", op, l, r))
+	}
+}
+
 func (a *Analyzer) checkCondition(c ast.Condition) Type {
 	if c == nil {
 		return Invalid
@@ -210,19 +234,13 @@ func (a *Analyzer) checkCondition(c ast.Condition) Type {
 	case ast.BoolCondition:
 		return Bool
 	case *ast.Comparison:
-		l, r := a.checkExpr(x.Left), a.checkExpr(x.Right)
-		if !compatible(l, r) {
-			a.add(fmt.Sprintf("comparison %s has incompatible operands %s and %s", x.Op, l, r))
-		}
-		if (x.Op == "<" || x.Op == "<=" || x.Op == ">" || x.Op == ">=") && (l != Int || r != Int) {
-			a.add(fmt.Sprintf("operator %s requires int operands", x.Op))
-		}
+		a.checkComparison(x.Op, x.Left, x.Right, x.Pos, true)
 		return Bool
 	case ast.Comparison:
 		return a.checkCondition(&x)
 	case *ast.NotCondition:
 		if t := a.checkCondition(x.X); !compatible(Bool, t) {
-			a.add(fmt.Sprintf("not requires bool, got %s", t))
+			a.add(x.Pos, fmt.Sprintf("not requires bool, got %s", t))
 		}
 		return Bool
 	case ast.NotCondition:
@@ -230,39 +248,37 @@ func (a *Analyzer) checkCondition(c ast.Condition) Type {
 	case *ast.BinaryCondition:
 		l, r := a.checkCondition(x.Left), a.checkCondition(x.Right)
 		if !compatible(Bool, l) || !compatible(Bool, r) {
-			a.add(fmt.Sprintf("logical operator %s requires bool operands", x.Op))
+			a.add(x.Pos, fmt.Sprintf("logical operator %s requires bool operands", x.Op))
 		}
 		return Bool
 	case ast.BinaryCondition:
 		return a.checkCondition(&x)
 	default:
-		a.add(fmt.Sprintf("unsupported condition node %T", c))
+		a.add(c.Position(), fmt.Sprintf("unsupported condition node %T", c))
 		return Invalid
 	}
 }
+
 func (a *Analyzer) checkPredicate(p ast.Predicate) Type {
 	if p == nil {
 		return Invalid
 	}
+	oldSpec := a.spec
+	a.spec = true
+	defer func() { a.spec = oldSpec }()
 	switch x := p.(type) {
 	case *ast.BoolPredicate:
 		return Bool
 	case ast.BoolPredicate:
 		return Bool
 	case *ast.PredicateComparison:
-		l, r := a.checkExpr(x.Left), a.checkExpr(x.Right)
-		if !compatible(l, r) {
-			a.add(fmt.Sprintf("predicate comparison %s has incompatible operands %s and %s", x.Op, l, r))
-		}
-		if (x.Op == "<" || x.Op == "<=" || x.Op == ">" || x.Op == ">=") && (l != Int || r != Int) {
-			a.add(fmt.Sprintf("operator %s requires int operands", x.Op))
-		}
+		a.checkComparison(x.Op, x.Left, x.Right, x.Pos, false)
 		return Bool
 	case ast.PredicateComparison:
 		return a.checkPredicate(&x)
 	case *ast.NotPredicate:
 		if t := a.checkPredicate(x.X); !compatible(Bool, t) {
-			a.add(fmt.Sprintf("not requires bool, got %s", t))
+			a.add(x.Pos, fmt.Sprintf("not requires bool, got %s", t))
 		}
 		return Bool
 	case ast.NotPredicate:
@@ -270,7 +286,7 @@ func (a *Analyzer) checkPredicate(p ast.Predicate) Type {
 	case *ast.BinaryPredicate:
 		l, r := a.checkPredicate(x.Left), a.checkPredicate(x.Right)
 		if !compatible(Bool, l) || !compatible(Bool, r) {
-			a.add(fmt.Sprintf("logical operator %s requires bool operands", x.Op))
+			a.add(x.Pos, fmt.Sprintf("logical operator %s requires bool operands", x.Op))
 		}
 		return Bool
 	case ast.BinaryPredicate:
@@ -281,7 +297,7 @@ func (a *Analyzer) checkPredicate(p ast.Predicate) Type {
 		a.declare(x.Variable, "quantifier variable")
 		t := a.checkPredicate(x.Predicate)
 		if !compatible(Bool, t) {
-			a.add("quantifier body must be bool")
+			a.add(x.Pos, "quantifier body must be bool")
 		}
 		a.scope = old
 		return Bool
@@ -290,30 +306,30 @@ func (a *Analyzer) checkPredicate(p ast.Predicate) Type {
 	case *ast.FormulaRef:
 		s, ok := a.global.lookup(x.Name)
 		if !ok {
-			a.add(fmt.Sprintf("undefined formula %q", x.Name))
+			a.add(x.Pos, fmt.Sprintf("undefined formula %q", x.Name))
 			for _, arg := range x.Args {
 				a.checkExpr(arg)
 			}
 			return Invalid
 		}
 		if s.Kind != FormulaSymbol {
-			a.add(fmt.Sprintf("%q is not a formula", x.Name))
+			a.add(x.Pos, fmt.Sprintf("%q is not a formula", x.Name))
 			return Invalid
 		}
 		if len(x.Args) != len(s.Parameters) {
-			a.add(fmt.Sprintf("formula %q expects %d arguments, got %d", x.Name, len(s.Parameters), len(x.Args)))
+			a.add(x.Pos, fmt.Sprintf("formula %q expects %d arguments, got %d", x.Name, len(s.Parameters), len(x.Args)))
 		}
 		for i, arg := range x.Args {
 			got := a.checkExpr(arg)
 			if i < len(s.Parameters) && !compatible(s.Parameters[i], got) {
-				a.add(fmt.Sprintf("argument %d of formula %q: expected %s, got %s", i+1, x.Name, s.Parameters[i], got))
+				a.add(arg.Position(), fmt.Sprintf("argument %d of formula %q: expected %s, got %s", i+1, x.Name, s.Parameters[i], got))
 			}
 		}
 		return Bool
 	case ast.FormulaRef:
 		return a.checkPredicate(&x)
 	default:
-		a.add(fmt.Sprintf("unsupported predicate node %T", p))
+		a.add(p.Position(), fmt.Sprintf("unsupported predicate node %T", p))
 		return Invalid
 	}
 }

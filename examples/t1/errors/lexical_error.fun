@@ -1,0 +1,5 @@
+f(a: int)
+returns r: int
+{
+    r = a @ 1;
+}

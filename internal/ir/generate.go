@@ -2,10 +2,18 @@ package ir
 
 import (
 	"fmt"
-	"funny-lexer/internal/ast"
 	"strconv"
 	"strings"
+
+	"funny-lexer/internal/ast"
 )
+
+// Семантика IR (важно для оптимизаций и бэкенда):
+//   - все значения — 32-битные int (результаты сравнений в IR не материализуются,
+//     они живут только в паре «сравнение + условный переход»);
+//   - массивы неизменяемы: store a[i] = v означает a = a.with(i, v), то есть
+//     является ОПРЕДЕЛЕНИЕМ переменной a;
+//   - условия and/or/-> вычисляются лениво (short-circuit) и раскрываются в переходы.
 
 type generator struct {
 	fn          Function
@@ -15,7 +23,17 @@ type generator struct {
 func (g *generator) tmp() string  { g.temp++; return fmt.Sprintf("%%t%d", g.temp) }
 func (g *generator) lab() string  { g.label++; return fmt.Sprintf("L%d", g.label) }
 func (g *generator) emit(i Instr) { g.fn.Instructions = append(g.fn.Instructions, i) }
-func Generate(p *ast.Program) (*Program, error) {
+func (g *generator) label_(l string) {
+	g.emit(Instr{Op: OpLabel, Target: l})
+}
+func (g *generator) jump(l string) { g.emit(Instr{Op: OpJump, Target: l}) }
+
+// Generate строит IR; типы выведенных локальных переменных неизвестны (считаются int).
+func Generate(p *ast.Program) (*Program, error) { return GenerateWithTypes(p, nil) }
+
+// GenerateWithTypes строит IR; vars — таблица «функция -> переменная -> тип»,
+// полученная семантическим анализатором (semantic.Result.FunctionVars).
+func GenerateWithTypes(p *ast.Program, vars map[string]map[string]string) (*Program, error) {
 	if p == nil {
 		return nil, fmt.Errorf("nil AST")
 	}
@@ -33,7 +51,11 @@ func Generate(p *ast.Program) (*Program, error) {
 		}
 		g.fn.LocalTypes = make(map[string]string)
 		for _, v := range f.Uses {
-			g.fn.LocalTypes[v.Name] = string(v.Type)
+			t := string(v.Type)
+			if known, ok := vars[f.Name][v.Name]; ok && known != "" && known != "<unknown>" {
+				t = known
+			}
+			g.fn.LocalTypes[v.Name] = t
 			g.fn.Locals = append(g.fn.Locals, v.Name)
 		}
 
@@ -43,10 +65,21 @@ func Generate(p *ast.Program) (*Program, error) {
 		args := append([]string(nil), g.fn.Returns...)
 		g.emit(Instr{Op: OpReturn, Args: args})
 		g.collectLocals()
+		for _, n := range g.fn.Locals {
+			if t, ok := g.fn.LocalTypes[n]; ok && t != "" {
+				continue
+			}
+			if t, ok := vars[f.Name][n]; ok && t != "" && t != "<unknown>" {
+				g.fn.LocalTypes[n] = t
+			} else {
+				g.fn.LocalTypes[n] = string(ast.IntType)
+			}
+		}
 		out.Functions = append(out.Functions, g.fn)
 	}
 	return out, nil
 }
+
 func (g *generator) collectLocals() {
 	seen := map[string]bool{}
 	for _, n := range g.fn.Parameters {
@@ -78,7 +111,7 @@ func (g *generator) collectLocals() {
 		case OpBin:
 			add(in.Arg1)
 			add(in.Arg2)
-		case OpUnary, OpBranch:
+		case OpUnary, OpBranch, OpLength:
 			add(in.Arg1)
 		case OpLoad:
 			add(in.Arg1)
@@ -88,6 +121,9 @@ func (g *generator) collectLocals() {
 			add(in.Arg2)
 			add(in.Dest)
 		case OpCall:
+			for _, d := range in.Dests {
+				add(d)
+			}
 			for _, a := range in.Args {
 				add(a)
 			}
@@ -127,11 +163,13 @@ func (g *generator) stmt(s ast.Statement) error {
 	case *ast.While:
 		return g.whileStmt(x)
 	case ast.Assert, *ast.Assert, ast.Assume, *ast.Assume:
+		// спецификационные конструкции в исполняемый код не попадают
 	default:
 		return fmt.Errorf("unsupported statement %T", s)
 	}
 	return nil
 }
+
 func (g *generator) assign(a *ast.Assignment) error {
 	if len(a.Value) == 1 && len(a.Variables) > 1 {
 		var call *ast.CallExpr
@@ -142,24 +180,22 @@ func (g *generator) assign(a *ast.Assignment) error {
 			call = &c
 		}
 		if call != nil {
-			c := call
-			args, e := g.exprs(c.Args)
+			args, e := g.exprs(call.Args)
 			if e != nil {
 				return e
 			}
 			ds := make([]string, 0, len(a.Variables))
 			for _, v := range a.Variables {
-				n, ok := v.(ast.VariableExpr)
-				if !ok {
-					if p, yes := v.(*ast.VariableExpr); yes {
-						ds = append(ds, p.Name)
-						continue
-					}
+				switch t := v.(type) {
+				case ast.VariableExpr:
+					ds = append(ds, t.Name)
+				case *ast.VariableExpr:
+					ds = append(ds, t.Name)
+				default:
 					return fmt.Errorf("multi-return target must be variable")
 				}
-				ds = append(ds, n.Name)
 			}
-			g.emit(Instr{Op: OpCall, Dests: ds, Arg1: c.Name, Args: args})
+			g.emit(Instr{Op: OpCall, Dests: ds, Arg1: call.Name, Args: args})
 			return nil
 		}
 	}
@@ -194,66 +230,59 @@ func (g *generator) assign(a *ast.Assignment) error {
 	}
 	return nil
 }
+
 func (g *generator) ifStmt(x *ast.If) error {
-	cond, err := g.condition(x.Condition)
-	if err != nil {
-		return err
-	}
 	thenLabel, endLabel := g.lab(), g.lab()
+	elseLabel := endLabel
 	if x.HasElse {
-		elseLabel := endLabel
-		endLabel = g.lab()
-		g.emit(Instr{Op: OpBranch, Arg1: cond, Target: thenLabel})
-		g.emit(Instr{Op: OpJump, Target: elseLabel})
-		g.emit(Instr{Op: OpLabel, Target: thenLabel})
-		if err = g.stmt(x.Then); err != nil {
-			return err
-		}
-		g.emit(Instr{Op: OpJump, Target: endLabel})
-		g.emit(Instr{Op: OpLabel, Target: elseLabel})
-		if err = g.stmt(x.Else); err != nil {
-			return err
-		}
-		g.emit(Instr{Op: OpLabel, Target: endLabel})
-		return nil
+		elseLabel = g.lab()
 	}
-	g.emit(Instr{Op: OpBranch, Arg1: cond, Target: thenLabel})
-	g.emit(Instr{Op: OpJump, Target: endLabel})
-	g.emit(Instr{Op: OpLabel, Target: thenLabel})
-	if err = g.stmt(x.Then); err != nil {
+	if err := g.cond(x.Condition, thenLabel, elseLabel); err != nil {
 		return err
 	}
-	g.emit(Instr{Op: OpLabel, Target: endLabel})
+	g.label_(thenLabel)
+	if err := g.stmt(x.Then); err != nil {
+		return err
+	}
+	if x.HasElse {
+		g.jump(endLabel)
+		g.label_(elseLabel)
+		if err := g.stmt(x.Else); err != nil {
+			return err
+		}
+	}
+	g.label_(endLabel)
 	return nil
 }
+
 func (g *generator) whileStmt(x *ast.While) error {
 	head, body, done := g.lab(), g.lab(), g.lab()
-	g.emit(Instr{Op: OpLabel, Target: head})
-	cond, err := g.condition(x.Condition)
-	if err != nil {
+	g.label_(head)
+	if err := g.cond(x.Condition, body, done); err != nil {
 		return err
 	}
-	g.emit(Instr{Op: OpBranch, Arg1: cond, Target: body})
-	g.emit(Instr{Op: OpJump, Target: done})
-	g.emit(Instr{Op: OpLabel, Target: body})
-	if err = g.stmt(x.Body); err != nil {
+	g.label_(body)
+	if err := g.stmt(x.Body); err != nil {
 		return err
 	}
-	g.emit(Instr{Op: OpJump, Target: head})
-	g.emit(Instr{Op: OpLabel, Target: done})
+	g.jump(head)
+	g.label_(done)
 	return nil
 }
+
 func (g *generator) expr(e ast.Expr) (string, error) {
 	if e == nil {
 		return "", fmt.Errorf("nil expression")
 	}
 	switch x := e.(type) {
 	case ast.NumberExpr:
-		if _, err := strconv.ParseInt(x.Value, 10, 64); err != nil {
+		v, err := strconv.ParseInt(x.Value, 10, 64)
+		if err != nil {
 			return "", err
 		}
 		t := g.tmp()
-		g.emit(Instr{Op: OpConst, Dest: t, Arg1: x.Value})
+		// значение приводится к 32-битному int (2147483648 под унарным минусом -> MinInt32)
+		g.emit(Instr{Op: OpConst, Dest: t, Arg1: strconv.FormatInt(int64(int32(v)), 10)})
 		return t, nil
 	case *ast.NumberExpr:
 		return g.expr(*x)
@@ -301,6 +330,10 @@ func (g *generator) expr(e ast.Expr) (string, error) {
 			return "", e
 		}
 		t := g.tmp()
+		if x.Name == "length" && len(a) == 1 {
+			g.emit(Instr{Op: OpLength, Dest: t, Arg1: a[0]})
+			return t, nil
+		}
 		g.emit(Instr{Op: OpCall, Dest: t, Arg1: x.Name, Args: a})
 		return t, nil
 	case *ast.CallExpr:
@@ -309,6 +342,7 @@ func (g *generator) expr(e ast.Expr) (string, error) {
 		return "", fmt.Errorf("unsupported expression %T", e)
 	}
 }
+
 func (g *generator) exprs(es []ast.Expr) ([]string, error) {
 	a := make([]string, 0, len(es))
 	for _, e := range es {
@@ -320,60 +354,66 @@ func (g *generator) exprs(es []ast.Expr) ([]string, error) {
 	}
 	return a, nil
 }
-func (g *generator) condition(c ast.Condition) (string, error) {
+
+// cond генерирует код условия, который всегда заканчивается переходом
+// на tl (условие истинно) или fl (ложно). and/or/-> вычисляются лениво.
+func (g *generator) cond(c ast.Condition, tl, fl string) error {
 	if c == nil {
-		return "", fmt.Errorf("nil condition")
+		return fmt.Errorf("nil condition")
 	}
 	switch x := c.(type) {
 	case ast.BoolCondition:
-		v := "0"
 		if x.Value {
-			v = "1"
+			g.jump(tl)
+		} else {
+			g.jump(fl)
 		}
-		t := g.tmp()
-		g.emit(Instr{Op: OpConst, Dest: t, Arg1: v})
-		return t, nil
+		return nil
 	case *ast.BoolCondition:
-		return g.condition(*x)
+		return g.cond(*x, tl, fl)
 	case ast.Comparison:
 		l, e := g.expr(x.Left)
 		if e != nil {
-			return "", e
+			return e
 		}
 		r, e := g.expr(x.Right)
 		if e != nil {
-			return "", e
+			return e
 		}
 		t := g.tmp()
 		g.emit(Instr{Op: OpBin, Dest: t, Arg1: l, Arg2: r, Operator: x.Op})
-		return t, nil
+		g.emit(Instr{Op: OpBranch, Arg1: t, Target: tl})
+		g.jump(fl)
+		return nil
 	case *ast.Comparison:
-		return g.condition(*x)
+		return g.cond(*x, tl, fl)
 	case ast.NotCondition:
-		v, e := g.condition(x.X)
-		if e != nil {
-			return "", e
-		}
-		t := g.tmp()
-		g.emit(Instr{Op: OpUnary, Dest: t, Arg1: v, Operator: "!"})
-		return t, nil
+		return g.cond(x.X, fl, tl)
 	case *ast.NotCondition:
-		return g.condition(*x)
+		return g.cond(*x, tl, fl)
 	case ast.BinaryCondition:
-		l, e := g.condition(x.Left)
-		if e != nil {
-			return "", e
+		mid := g.lab()
+		switch x.Op {
+		case "and":
+			if err := g.cond(x.Left, mid, fl); err != nil {
+				return err
+			}
+		case "or":
+			if err := g.cond(x.Left, tl, mid); err != nil {
+				return err
+			}
+		case "->":
+			if err := g.cond(x.Left, mid, tl); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported logical operator %q", x.Op)
 		}
-		r, e := g.condition(x.Right)
-		if e != nil {
-			return "", e
-		}
-		t := g.tmp()
-		g.emit(Instr{Op: OpBin, Dest: t, Arg1: l, Arg2: r, Operator: x.Op})
-		return t, nil
+		g.label_(mid)
+		return g.cond(x.Right, tl, fl)
 	case *ast.BinaryCondition:
-		return g.condition(*x)
+		return g.cond(*x, tl, fl)
 	default:
-		return "", fmt.Errorf("unsupported condition %T", c)
+		return fmt.Errorf("unsupported condition %T", c)
 	}
 }

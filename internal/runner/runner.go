@@ -75,6 +75,15 @@ func (l *Lexer) Tokenize(input string) []Token {
 
 			tokenType := lastAcceptState.Token
 
+			// ДКА работает только с ASCII; комментарий может содержать любые символы
+			// (например, кириллицу), поэтому дочитываем его до конца строки
+			if tokenType == "COMMENT" {
+				for lastAcceptPos+1 < length && runes[lastAcceptPos+1] != '\n' {
+					lastAcceptPos++
+				}
+				tokenValue = string(runes[i : lastAcceptPos+1])
+			}
+
 			if tokenType != "WS" && tokenType != "COMMENT" {
 				tokens = append(tokens, Token{
 					Type:     tokenType,

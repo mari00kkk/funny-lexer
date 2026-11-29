@@ -1,33 +1,65 @@
 package ir
 
-import "strconv"
+import (
+	"fmt"
+	"strconv"
+)
 
-type OptOptions struct{ Constants, Algebra, DCE, CSE bool }
+// OptOptions включает отдельные оптимизации.
+//
+//	Constants — распространение и свёртка констант (арифметика 32-битная, как в JVM);
+//	Algebra   — алгебраические упрощения (x+0, x*1, x*0, ...);
+//	DCE       — удаление мёртвых временных (локально и по всей функции);
+//	CSE       — общие подвыражения внутри базового блока;
+//	Branches  — свёртка условных переходов по константе, удаление недостижимого кода,
+//	            склейка переходов (работает на уровне графа потока управления).
+type OptOptions struct{ Constants, Algebra, DCE, CSE, Branches bool }
 
-func DefaultOptOptions() OptOptions { return OptOptions{Constants: true, Algebra: true, DCE: true} }
+func DefaultOptOptions() OptOptions {
+	return OptOptions{Constants: true, Algebra: true, DCE: true, Branches: true}
+}
 func Optimize(p *Program, o OptOptions) {
 	if p == nil {
 		return
 	}
 	for fi := range p.Functions {
 		f := &p.Functions[fi]
-		ranges := blockRanges(f.Instructions)
-		rebuilt := make([]Instr, 0, len(f.Instructions))
-		for _, r := range ranges {
-			block := append([]Instr(nil), f.Instructions[r[0]:r[1]]...)
-			if o.Constants || o.Algebra {
-				propagateRange(block, o)
-			}
-			if o.CSE {
-				cseRange(block)
+		// после свёртки переходов базовые блоки сливаются и открываются новые возможности
+		// для локальных оптимизаций, поэтому повторяем до неподвижной точки (с ограничением)
+		for round := 0; round < 8; round++ {
+			before := len(f.Instructions)
+			snapshot := fmt.Sprint(f.Instructions)
+			f.Instructions = optimizeBlocks(f.Instructions, o)
+			if o.Branches {
+				f.Instructions = simplifyControlFlow(f.Instructions)
 			}
 			if o.DCE {
-				dceRange(&block, 0, len(block))
+				f.Instructions = removeDeadTemps(f.Instructions)
 			}
-			rebuilt = append(rebuilt, block...)
+			if len(f.Instructions) == before && fmt.Sprint(f.Instructions) == snapshot {
+				break
+			}
 		}
-		f.Instructions = rebuilt
 	}
+}
+
+func optimizeBlocks(ins []Instr, o OptOptions) []Instr {
+	ranges := blockRanges(ins)
+	rebuilt := make([]Instr, 0, len(ins))
+	for _, r := range ranges {
+		block := append([]Instr(nil), ins[r[0]:r[1]]...)
+		if o.Constants || o.Algebra {
+			propagateRange(block, o)
+		}
+		if o.CSE {
+			cseRange(block)
+		}
+		if o.DCE {
+			dceRange(&block, 0, len(block))
+		}
+		rebuilt = append(rebuilt, block...)
+	}
+	return rebuilt
 }
 func blockRanges(a []Instr) [][2]int {
 	if len(a) == 0 {
@@ -58,6 +90,18 @@ func blockRanges(a []Instr) [][2]int {
 	return out
 }
 func isInt(s string) (int64, bool) { v, e := strconv.ParseInt(s, 10, 64); return v, e == nil }
+
+// wrap32 приводит результат к 32-битному знаковому int (как арифметика JVM).
+func wrap32(v int64) int64 { return int64(int32(v)) }
+
+// isInt32 разбирает целую константу, приводя её к 32-битному int.
+func isInt32(s string) (int64, bool) {
+	v, ok := isInt(s)
+	if !ok {
+		return 0, false
+	}
+	return wrap32(v), true
+}
 func replace(s string, m map[string]string) string {
 	seen := map[string]bool{}
 	for {
@@ -72,14 +116,14 @@ func replace(s string, m map[string]string) string {
 func eval(op string, a, b int64) (int64, bool) {
 	switch op {
 	case "+":
-		return a + b, true
+		return wrap32(a + b), true
 	case "-":
-		return a - b, true
+		return wrap32(a - b), true
 	case "*":
-		return a * b, true
+		return wrap32(a * b), true
 	case "/":
 		if b != 0 {
-			return a / b, true
+			return wrap32(a / b), true
 		}
 	case "<":
 		if a < b {
@@ -133,7 +177,9 @@ func propagateRange(ins []Instr, o OptOptions) {
 	consts := map[string]string{}
 	for i := range ins {
 		x := &ins[i]
-		x.Arg1 = replace(x.Arg1, consts)
+		if x.Op != OpStore { // Arg1 у store — обновляемая переменная-массив, а не только использование
+			x.Arg1 = replace(x.Arg1, consts)
+		}
 		x.Arg2 = replace(x.Arg2, consts)
 		if x.Op != OpReturn {
 			for j := range x.Args {
@@ -141,8 +187,8 @@ func propagateRange(ins []Instr, o OptOptions) {
 			}
 		}
 		if x.Op == OpBin && o.Constants {
-			a, oka := isInt(x.Arg1)
-			b, okb := isInt(x.Arg2)
+			a, oka := isInt32(x.Arg1)
+			b, okb := isInt32(x.Arg2)
 			if oka && okb {
 				if v, ok := eval(x.Operator, a, b); ok {
 					x.Op = OpConst
@@ -153,11 +199,11 @@ func propagateRange(ins []Instr, o OptOptions) {
 			}
 		}
 		if x.Op == OpUnary && o.Constants {
-			if a, ok := isInt(x.Arg1); ok {
+			if a, ok := isInt32(x.Arg1); ok {
 				switch x.Operator {
 				case "-":
 					x.Op = OpConst
-					x.Arg1 = strconv.FormatInt(-a, 10)
+					x.Arg1 = strconv.FormatInt(wrap32(-a), 10)
 					x.Operator = ""
 				case "!":
 					v := 0
@@ -218,15 +264,17 @@ func uses(i Instr) []string {
 		u = append(u, s)
 	}
 	switch i.Op {
-	case OpMove, OpUnary, OpBranch, OpParam:
+	case OpMove, OpUnary, OpBranch, OpParam, OpLength:
 		add(i.Arg1)
 	case OpBin:
 		add(i.Arg1)
 		add(i.Arg2)
 	case OpLoad:
+		add(i.Arg1)
 		add(i.Arg2)
 	case OpStore:
 		add(i.Dest)
+		add(i.Arg1)
 		add(i.Arg2)
 	case OpCall:
 		for _, a := range i.Args {
@@ -240,6 +288,10 @@ func uses(i Instr) []string {
 	return u
 }
 func defs(i Instr) []string {
+	if i.Op == OpStore {
+		// a[i] = v  ==  a = a.with(i, v): определение массива
+		return []string{i.Arg1}
+	}
 	if i.Op == OpCall {
 		if len(i.Dests) > 0 {
 			return i.Dests
@@ -257,7 +309,7 @@ func defs(i Instr) []string {
 }
 func def(i Instr) string {
 	switch i.Op {
-	case OpConst, OpMove, OpBin, OpUnary, OpLoad:
+	case OpConst, OpMove, OpBin, OpUnary, OpLoad, OpLength:
 		return i.Dest
 	}
 	return ""
@@ -271,7 +323,7 @@ func dceRange(ins *[]Instr, start, end int) {
 	for i := end - 1; i >= start; i-- {
 		x := a[i]
 		d := def(x)
-		side := x.Op == OpCall || x.Op == OpLoad || x.Op == OpStore || x.Op == OpJump || x.Op == OpBranch || x.Op == OpLabel || x.Op == OpReturn || x.Op == OpParam
+		side := hasSideEffect(x)
 		if d != "" && len(d) > 0 && d[0] == '%' && !live[d] && !side {
 			a = append(a[:i], a[i+1:]...)
 			*ins = a
@@ -311,4 +363,17 @@ func cseRange(ins []Instr) {
 			}
 		}
 	}
+}
+
+// hasSideEffect: инструкцию нельзя удалять, даже если её результат не используется.
+// Деление и чтение массива могут бросить исключение (ArithmeticException,
+// ArrayIndexOutOfBoundsException) — это наблюдаемое поведение программы.
+func hasSideEffect(x Instr) bool {
+	switch x.Op {
+	case OpCall, OpLoad, OpStore, OpJump, OpBranch, OpLabel, OpReturn, OpParam:
+		return true
+	case OpBin:
+		return x.Operator == "/"
+	}
+	return false
 }

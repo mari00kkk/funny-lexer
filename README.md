@@ -13,3 +13,17 @@
 | Лексический анализ | `internal/lexer`, `internal/nfa`, `internal/dfa`, `internal/runner` | Построение NFA/DFA по спецификации токенов, минимизация (Хопкрофт), прогон входной строки |
 | Синтаксический анализ | `internal/parser`, `internal/ast` | Рекурсивный спуск, построение AST |
 | Семантический анализ | `internal/semantic` | Таблица символов, проверка типов, вывод типов, диагностика ошибок |
+
+## Компилятор Funny → JVM (контрольная точка T1)
+
+Весь конвейер собран в одно приложение `cmd/funnyc`:
+
+```bash
+go build -o funnyc ./cmd/funnyc
+./funnyc build examples/t1/arith.fun -o build/classes
+java -cp build/classes Arith sum_to 100        # 5050
+./funnyc run examples/t1/arith.fun divmod 17 5 # 3 2
+```
+
+Подробности, формат диагностик, оптимизации, отображение типов на JVM, тесты и
+ограничения — в [docs/t1.md](docs/t1.md).

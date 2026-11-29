@@ -1,0 +1,12 @@
+digraph "abs" {
+  B0 [shape=box,label="B0: %t2 = x >= 0\lif %t2 != 0 goto L1"];
+  B1 [shape=box,label="B1: goto L3"];
+  B2 [shape=box,label="B2: L1:\lr = x\lgoto L2"];
+  B3 [shape=box,label="B3: L3:\l%t3 = -x\lr = %t3"];
+  B4 [shape=box,label="B4: L2:\lreturn [r]"];
+  B0 -> B2;
+  B0 -> B1;
+  B1 -> B3;
+  B2 -> B4;
+  B3 -> B4;
+}

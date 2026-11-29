@@ -1,0 +1,3 @@
+digraph "divmod" {
+  B0 [shape=box,label="B0: %t1 = a / b\lq = %t1\l%t2 = %t1 * b\l%t3 = a - %t2\lr = %t3\lreturn [q r]"];
+}

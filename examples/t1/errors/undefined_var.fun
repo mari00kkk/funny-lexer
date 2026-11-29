@@ -1,0 +1,5 @@
+f()
+returns r: int
+{
+    r = missing + 1;
+}

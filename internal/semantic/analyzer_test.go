@@ -351,7 +351,8 @@ func TestAnalyzeArrayAccess(t *testing.T) {
 	}
 }
 
-func TestAnalyzeArrayAssignment(t *testing.T) {
+// T1: массивы-параметры неизменяемы, запись a[i] = v в параметр — ошибка.
+func TestAnalyzeArrayAssignmentToParameterIsRejected(t *testing.T) {
 	program := &ast.Program{
 		Functions: []ast.Function{{
 			Name: "f",
@@ -375,8 +376,8 @@ func TestAnalyzeArrayAssignment(t *testing.T) {
 
 	result := Analyze(program)
 
-	if len(result.Errors) != 0 {
-		t.Fatalf("expected valid array element assignment, got: %+v", result.Errors)
+	if !hasError(result, `cannot modify element of parameter array "arr"`) {
+		t.Fatalf("expected read-only parameter array error, got: %+v", result.Errors)
 	}
 }
 

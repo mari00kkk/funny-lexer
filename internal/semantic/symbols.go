@@ -15,6 +15,8 @@ type Symbol struct {
 	Parameters []Type     `json:"parameters,omitempty"`
 	Returns    []Type     `json:"returns,omitempty"`
 	Inferred   bool       `json:"inferred,omitempty"`
+	// Param — переменная является параметром функции: она доступна только для чтения.
+	Param bool `json:"param,omitempty"`
 }
 type Scope struct {
 	Parent  *Scope

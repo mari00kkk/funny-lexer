@@ -1,0 +1,3 @@
+digraph "set_first" {
+  B0 [shape=box,label="B0: r = a\lr[0] = v\lreturn [r]"];
+}

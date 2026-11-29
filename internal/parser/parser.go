@@ -29,6 +29,13 @@ func (p *Parser) current() runner.Token {
 	return p.tokens[p.pos]
 }
 
+// here возвращает позицию текущего токена в терминах AST
+func (p *Parser) here() ast.Pos { return posOf(p.current()) }
+
+func posOf(t runner.Token) ast.Pos {
+	return ast.Pos{Line: t.Position.Line, Column: t.Position.Column}
+}
+
 func (p *Parser) advance() {
 	if p.pos < len(p.tokens)-1 {
 		p.pos++
@@ -92,11 +99,13 @@ func (p *Parser) parseAdditive() ast.Expr {
 
 	for p.checkValue("+") || p.checkValue("-") {
 		op := p.current().Value
+		opPos := p.here()
 		p.advance()
 
 		right := p.parseMultiplicative()
 
 		left = &ast.BinaryExpr{
+			Pos:   opPos,
 			Left:  left,
 			Op:    op,
 			Right: right,
@@ -111,11 +120,13 @@ func (p *Parser) parseMultiplicative() ast.Expr {
 
 	for p.checkValue("*") || p.checkValue("/") {
 		op := p.current().Value
+		opPos := p.here()
 		p.advance()
 
 		right := p.parseUnary()
 
 		left = &ast.BinaryExpr{
+			Pos:   opPos,
 			Left:  left,
 			Op:    op,
 			Right: right,
@@ -127,11 +138,13 @@ func (p *Parser) parseMultiplicative() ast.Expr {
 
 func (p *Parser) parseUnary() ast.Expr {
 	if p.checkValue("-") {
+		opPos := p.here()
 		p.advance()
 
 		return &ast.UnaryExpr{
-			Op: "-",
-			X:  p.parseUnary(),
+			Pos: opPos,
+			Op:  "-",
+			X:   p.parseUnary(),
 		}
 	}
 
@@ -144,16 +157,18 @@ func (p *Parser) parsePrimary() ast.Expr {
 		p.advance()
 
 		return &ast.NumberExpr{
+			Pos:   posOf(token),
 			Value: token.Value,
 		}
 	}
 
 	if p.checkType("IDENT") || p.checkValue("length") {
 		name := p.current().Value
+		namePos := p.here()
 		p.advance()
 
 		if p.checkValue("(") {
-			return p.parseCall(name)
+			return p.parseCall(name, namePos)
 		}
 
 		if p.checkValue("[") {
@@ -164,12 +179,14 @@ func (p *Parser) parsePrimary() ast.Expr {
 			p.expectValue("]")
 
 			return &ast.ArrayAccessExpr{
+				Pos:   namePos,
 				Array: name,
 				Index: index,
 			}
 		}
 
 		return &ast.VariableExpr{
+			Pos:  namePos,
 			Name: name,
 		}
 	}
@@ -184,15 +201,17 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return expr
 	}
 
+	errPos := p.here()
 	p.error("expected expression")
 	p.advance()
 
 	return &ast.NumberExpr{
+		Pos:   errPos,
 		Value: "0",
 	}
 }
 
-func (p *Parser) parseCall(name string) ast.Expr {
+func (p *Parser) parseCall(name string, namePos ast.Pos) ast.Expr {
 	p.expectValue("(")
 
 	var arguments []ast.Expr
@@ -213,6 +232,7 @@ func (p *Parser) parseCall(name string) ast.Expr {
 	p.expectValue(")")
 
 	return &ast.CallExpr{
+		Pos:  namePos,
 		Name: name,
 		Args: arguments,
 	}
@@ -232,11 +252,13 @@ func (p *Parser) parseComparison() ast.Condition {
 	}
 
 	op := p.current().Value
+	opPos := p.here()
 	p.advance()
 
 	right := p.parseExpr()
 
 	return &ast.Comparison{
+		Pos:   opPos,
 		Left:  left,
 		Op:    op,
 		Right: right,
@@ -245,13 +267,15 @@ func (p *Parser) parseComparison() ast.Condition {
 
 func (p *Parser) parseConditionPrimary() ast.Condition {
 	if p.checkValue("true") {
+		bp := p.here()
 		p.advance()
-		return &ast.BoolCondition{Value: true}
+		return &ast.BoolCondition{Pos: bp, Value: true}
 	}
 
 	if p.checkValue("false") {
+		bp := p.here()
 		p.advance()
-		return &ast.BoolCondition{Value: false}
+		return &ast.BoolCondition{Pos: bp, Value: false}
 	}
 
 	if p.checkValue("(") {
@@ -268,10 +292,12 @@ func (p *Parser) parseConditionPrimary() ast.Condition {
 
 func (p *Parser) parseNot() ast.Condition {
 	if p.checkValue("not") {
+		np := p.here()
 		p.advance()
 
 		return &ast.NotCondition{
-			X: p.parseNot(),
+			Pos: np,
+			X:   p.parseNot(),
 		}
 	}
 
@@ -282,11 +308,13 @@ func (p *Parser) parseAnd() ast.Condition {
 	left := p.parseNot()
 
 	for p.checkValue("and") {
+		opPos := p.here()
 		p.advance()
 
 		right := p.parseNot()
 
 		left = &ast.BinaryCondition{
+			Pos:   opPos,
 			Left:  left,
 			Op:    "and",
 			Right: right,
@@ -300,11 +328,13 @@ func (p *Parser) parseOr() ast.Condition {
 	left := p.parseAnd()
 
 	for p.checkValue("or") {
+		opPos := p.here()
 		p.advance()
 
 		right := p.parseAnd()
 
 		left = &ast.BinaryCondition{
+			Pos:   opPos,
 			Left:  left,
 			Op:    "or",
 			Right: right,
@@ -318,11 +348,13 @@ func (p *Parser) parseImplication() ast.Condition {
 	left := p.parseOr()
 
 	if p.checkValue("->") {
+		opPos := p.here()
 		p.advance()
 
 		right := p.parseImplication()
 
 		return &ast.BinaryCondition{
+			Pos:   opPos,
 			Left:  left,
 			Op:    "->",
 			Right: right,
@@ -337,6 +369,7 @@ func (p *Parser) parseCondition() ast.Condition {
 }
 
 func (p *Parser) parseBlock() ast.Statement {
+	blockPos := p.here()
 	p.expectValue("{")
 
 	var statements []ast.Statement
@@ -352,6 +385,7 @@ func (p *Parser) parseBlock() ast.Statement {
 	p.expectValue("}")
 
 	return &ast.Block{
+		Pos:        blockPos,
 		Statements: statements,
 	}
 }
@@ -404,11 +438,13 @@ func (p *Parser) parseAssignment() ast.Statement {
 		p.expectValue("]")
 
 		variables = append(variables, &ast.ArrayAccessExpr{
+			Pos:   posOf(token),
 			Array: token.Value,
 			Index: index,
 		})
 	} else {
 		variables = append(variables, &ast.VariableExpr{
+			Pos:  posOf(token),
 			Name: token.Value,
 		})
 	}
@@ -427,6 +463,7 @@ func (p *Parser) parseAssignment() ast.Statement {
 		}
 
 		variables = append(variables, &ast.VariableExpr{
+			Pos:  posOf(token),
 			Name: token.Value,
 		})
 	}
@@ -448,6 +485,7 @@ func (p *Parser) parseAssignment() ast.Statement {
 	}
 
 	return &ast.Assignment{
+		Pos:       posOf(token),
 		Variables: variables,
 		Value:     []ast.Expr{value},
 	}
@@ -466,17 +504,19 @@ func (p *Parser) synchronizeStatement() {
 }
 
 func (p *Parser) parseAssert() ast.Statement {
+	at := p.here()
 	p.expectValue("assert")
 	predicate := p.parsePredicate()
 	p.expectValue(";")
-	return &ast.Assert{Predicate: predicate}
+	return &ast.Assert{Pos: at, Predicate: predicate}
 }
 
 func (p *Parser) parseAssume() ast.Statement {
+	at := p.here()
 	p.expectValue("assume")
 	predicate := p.parsePredicate()
 	p.expectValue(";")
-	return &ast.Assume{Predicate: predicate}
+	return &ast.Assume{Pos: at, Predicate: predicate}
 }
 
 func (p *Parser) parsePredicate() ast.Predicate {
@@ -487,11 +527,13 @@ func (p *Parser) parsePredicateOr() ast.Predicate {
 	left := p.parsePredicateAnd()
 
 	for p.checkValue("or") {
+		opPos := p.here()
 		p.advance()
 
 		right := p.parsePredicateAnd()
 
 		left = &ast.BinaryPredicate{
+			Pos:   opPos,
 			Left:  left,
 			Op:    "or",
 			Right: right,
@@ -505,11 +547,13 @@ func (p *Parser) parsePredicateAnd() ast.Predicate {
 	left := p.parsePredicateNot()
 
 	for p.checkValue("and") {
+		opPos := p.here()
 		p.advance()
 
 		right := p.parsePredicateNot()
 
 		left = &ast.BinaryPredicate{
+			Pos:   opPos,
 			Left:  left,
 			Op:    "and",
 			Right: right,
@@ -521,10 +565,12 @@ func (p *Parser) parsePredicateAnd() ast.Predicate {
 
 func (p *Parser) parsePredicateNot() ast.Predicate {
 	if p.checkValue("not") {
+		np := p.here()
 		p.advance()
 
 		return &ast.NotPredicate{
-			X: p.parsePredicateNot(),
+			Pos: np,
+			X:   p.parsePredicateNot(),
 		}
 	}
 
@@ -534,18 +580,22 @@ func (p *Parser) parsePredicateNot() ast.Predicate {
 func (p *Parser) parsePredicatePrimary() ast.Predicate {
 	// true
 	if p.checkValue("true") {
+		bp := p.here()
 		p.advance()
 
 		return &ast.BoolPredicate{
+			Pos:   bp,
 			Value: true,
 		}
 	}
 
 	// false
 	if p.checkValue("false") {
+		bp := p.here()
 		p.advance()
 
 		return &ast.BoolPredicate{
+			Pos:   bp,
 			Value: false,
 		}
 	}
@@ -555,7 +605,7 @@ func (p *Parser) parsePredicatePrimary() ast.Predicate {
 		return p.parseQuantifier()
 	}
 
-	// predicate 
+	// predicate
 	if p.checkValue("(") {
 		p.advance()
 
@@ -570,11 +620,13 @@ func (p *Parser) parsePredicatePrimary() ast.Predicate {
 
 	if p.isComparisonOperator() {
 		op := p.current().Value
+		opPos := p.here()
 		p.advance()
 
 		right := p.parseExpr()
 
 		return &ast.PredicateComparison{
+			Pos:   opPos,
 			Left:  expr,
 			Op:    op,
 			Right: right,
@@ -585,6 +637,7 @@ func (p *Parser) parsePredicatePrimary() ast.Predicate {
 	// то в predicate это formulaRef
 	if call, ok := expr.(*ast.CallExpr); ok {
 		return &ast.FormulaRef{
+			Pos:  call.Pos,
 			Name: call.Name,
 			Args: call.Args,
 		}
@@ -596,6 +649,7 @@ func (p *Parser) parsePredicatePrimary() ast.Predicate {
 }
 
 func (p *Parser) parseQuantifier() ast.Predicate {
+	qPos := p.here()
 	kind := p.current().Value
 	p.advance()
 
@@ -610,6 +664,7 @@ func (p *Parser) parseQuantifier() ast.Predicate {
 	p.expectValue(")")
 
 	return &ast.Quantifier{
+		Pos:       qPos,
 		Kind:      kind,
 		Variable:  variable,
 		Predicate: predicate,
@@ -627,6 +682,7 @@ func (p *Parser) parseVariableDef() ast.Variable {
 	varType := p.parseVariableType()
 
 	return ast.Variable{
+		Pos:  posOf(token),
 		Name: token.Value,
 		Type: varType,
 	}
@@ -678,6 +734,7 @@ func (p *Parser) isComparisonOperator() bool {
 }
 
 func (p *Parser) parseWhile() ast.Statement {
+	wPos := p.here()
 	p.expectValue("while")
 	p.expectValue("(")
 
@@ -697,6 +754,7 @@ func (p *Parser) parseWhile() ast.Statement {
 	body := p.parseStatement()
 
 	return &ast.While{
+		Pos:       wPos,
 		Condition: condition,
 		Invariant: invariant,
 		Body:      body,
@@ -704,6 +762,7 @@ func (p *Parser) parseWhile() ast.Statement {
 }
 
 func (p *Parser) parseIf() ast.Statement {
+	ifPos := p.here()
 	p.expectValue("if")
 	p.expectValue("(")
 
@@ -723,6 +782,7 @@ func (p *Parser) parseIf() ast.Statement {
 	}
 
 	return &ast.If{
+		Pos:       ifPos,
 		Condition: condition,
 		Then:      thenBranch,
 		Else:      elseBranch,
@@ -744,6 +804,7 @@ func (p *Parser) parseLocalVariableDef() ast.Variable {
 	}
 
 	return ast.Variable{
+		Pos:  posOf(token),
 		Name: token.Value,
 		Type: variableType,
 	}
@@ -824,6 +885,7 @@ func (p *Parser) parseFunction() ast.Function {
 	body := p.parseStatement()
 
 	return ast.Function{
+		Pos:        posOf(nameToken),
 		Name:       nameToken.Value,
 		Parameters: parameters,
 		Returns:    returns,
@@ -854,6 +916,7 @@ func (p *Parser) parseFormula() ast.Formula {
 	body := p.parsePredicate()
 
 	return ast.Formula{
+		Pos:        posOf(nameToken),
 		Name:       nameToken.Value,
 		Parameters: parameters,
 		Body:       body,

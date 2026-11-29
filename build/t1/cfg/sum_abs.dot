@@ -1,0 +1,17 @@
+digraph "sum_abs" {
+  B0 [shape=box,label="B0: i = 0"];
+  B1 [shape=box,label="B1: L1:\l%t2 = length a\l%t3 = i < %t2\lif %t3 != 0 goto L4"];
+  B2 [shape=box,label="B2: goto L3"];
+  B3 [shape=box,label="B3: L4:\l%t4 = a[i]\l%t6 = %t4 != 0\lif %t6 != 0 goto L2"];
+  B4 [shape=box,label="B4: goto L3"];
+  B5 [shape=box,label="B5: L2:\l%t7 = a[i]\l%t8 = call abs([%t7])\l%t9 = s + %t8\ls = %t9\l%t11 = i + 1\li = %t11\lgoto L1"];
+  B6 [shape=box,label="B6: L3:\lreturn [s]"];
+  B0 -> B1;
+  B1 -> B3;
+  B1 -> B2;
+  B2 -> B6;
+  B3 -> B5;
+  B3 -> B4;
+  B4 -> B6;
+  B5 -> B1;
+}

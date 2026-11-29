@@ -1,0 +1,167 @@
+=== IR before optimization ===
+function abs(x) -> (r) {
+  %t1 = 0
+  %t2 = x >= %t1
+  if %t2 != 0 goto L1
+  goto L3
+  L1:
+  r = x
+  goto L2
+  L3:
+  %t3 = -x
+  r = %t3
+  L2:
+  return [r]
+}
+function sum_to(n) -> (s) {
+  %t1 = 1
+  i = %t1
+  L1:
+  %t2 = i <= n
+  if %t2 != 0 goto L2
+  goto L3
+  L2:
+  %t3 = s + i
+  s = %t3
+  %t4 = 1
+  %t5 = i + %t4
+  i = %t5
+  goto L1
+  L3:
+  return [s]
+}
+function divmod(a, b) -> (q, r) {
+  %t1 = a / b
+  q = %t1
+  %t2 = q * b
+  %t3 = a - %t2
+  r = %t3
+  return [q r]
+}
+function fold() -> (r) {
+  %t1 = 2
+  %t2 = 3
+  %t3 = %t1 + %t2
+  %t4 = 4
+  %t5 = %t3 * %t4
+  %t6 = 1
+  %t7 = %t5 - %t6
+  r = %t7
+  return [r]
+}
+function sum_abs(a) -> (s) {
+  %t1 = 0
+  i = %t1
+  L1:
+  %t2 = length a
+  %t3 = i < %t2
+  if %t3 != 0 goto L4
+  goto L3
+  L4:
+  %t4 = a[i]
+  %t5 = 0
+  %t6 = %t4 != %t5
+  if %t6 != 0 goto L2
+  goto L3
+  L2:
+  %t7 = a[i]
+  %t8 = call abs([%t7])
+  %t9 = s + %t8
+  s = %t9
+  %t10 = 1
+  %t11 = i + %t10
+  i = %t11
+  goto L1
+  L3:
+  return [s]
+}
+function set_first(a, v) -> (r) {
+  r = a
+  %t1 = 0
+  r[%t1] = v
+  return [r]
+}
+function use_divmod(a, b) -> (r) {
+  q, m = call divmod([a b])
+  %t1 = 100
+  %t2 = q * %t1
+  %t3 = %t2 + m
+  r = %t3
+  return [r]
+}
+=== IR after optimization ===
+function abs(x) -> (r) {
+  %t2 = x >= 0
+  if %t2 != 0 goto L1
+  goto L3
+  L1:
+  r = x
+  goto L2
+  L3:
+  %t3 = -x
+  r = %t3
+  L2:
+  return [r]
+}
+function sum_to(n) -> (s) {
+  i = 1
+  L1:
+  %t2 = i <= n
+  if %t2 != 0 goto L2
+  goto L3
+  L2:
+  %t3 = s + i
+  s = %t3
+  %t5 = i + 1
+  i = %t5
+  goto L1
+  L3:
+  return [s]
+}
+function divmod(a, b) -> (q, r) {
+  %t1 = a / b
+  q = %t1
+  %t2 = %t1 * b
+  %t3 = a - %t2
+  r = %t3
+  return [q r]
+}
+function fold() -> (r) {
+  r = 19
+  return [r]
+}
+function sum_abs(a) -> (s) {
+  i = 0
+  L1:
+  %t2 = length a
+  %t3 = i < %t2
+  if %t3 != 0 goto L4
+  goto L3
+  L4:
+  %t4 = a[i]
+  %t6 = %t4 != 0
+  if %t6 != 0 goto L2
+  goto L3
+  L2:
+  %t7 = a[i]
+  %t8 = call abs([%t7])
+  %t9 = s + %t8
+  s = %t9
+  %t11 = i + 1
+  i = %t11
+  goto L1
+  L3:
+  return [s]
+}
+function set_first(a, v) -> (r) {
+  r = a
+  r[0] = v
+  return [r]
+}
+function use_divmod(a, b) -> (r) {
+  q, m = call divmod([a b])
+  %t2 = q * 100
+  %t3 = %t2 + m
+  r = %t3
+  return [r]
+}

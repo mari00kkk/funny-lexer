@@ -35,6 +35,7 @@ func main() {
 	algebra := flag.Bool("algebra", true, "algebraic simplification")
 	dceFlag := flag.Bool("dce", true, "local dead-code elimination")
 	cseFlag := flag.Bool("cse", false, "common subexpression elimination within a block")
+	branchFlag := flag.Bool("branch", true, "constant branch folding and unreachable code removal")
 	flag.Parse()
 	if *input == "" {
 		fmt.Fprintln(os.Stderr, "usage: go run ./cmd/ir -in file.fun [options]")
@@ -57,17 +58,24 @@ func main() {
 	sem := semantic.Analyze(&program)
 	if len(sem.Errors) > 0 {
 		for _, x := range sem.Errors {
-			fmt.Fprintln(os.Stderr, x.Message)
+			fmt.Fprintln(os.Stderr, x.Error())
 		}
 		os.Exit(1)
 	}
-	raw, e := ir.Generate(&program)
+	vars := map[string]map[string]string{}
+	for fn, m := range sem.FunctionVars {
+		vars[fn] = map[string]string{}
+		for name, t := range m {
+			vars[fn][name] = string(t)
+		}
+	}
+	raw, e := ir.GenerateWithTypes(&program, vars)
 	fatal(e)
 	copyBytes, e := json.Marshal(raw)
 	fatal(e)
 	var pre ir.Program
 	fatal(json.Unmarshal(copyBytes, &pre))
-	opts := ir.OptOptions{Constants: *constants, Algebra: *algebra, DCE: *dceFlag, CSE: *cseFlag}
+	opts := ir.OptOptions{Constants: *constants, Algebra: *algebra, DCE: *dceFlag, CSE: *cseFlag, Branches: *branchFlag}
 	if *noOpt {
 		opts = ir.OptOptions{}
 	}

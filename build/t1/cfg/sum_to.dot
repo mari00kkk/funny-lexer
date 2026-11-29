@@ -1,0 +1,12 @@
+digraph "sum_to" {
+  B0 [shape=box,label="B0: i = 1"];
+  B1 [shape=box,label="B1: L1:\l%t2 = i <= n\lif %t2 != 0 goto L2"];
+  B2 [shape=box,label="B2: goto L3"];
+  B3 [shape=box,label="B3: L2:\l%t3 = s + i\ls = %t3\l%t5 = i + 1\li = %t5\lgoto L1"];
+  B4 [shape=box,label="B4: L3:\lreturn [s]"];
+  B0 -> B1;
+  B1 -> B3;
+  B1 -> B2;
+  B2 -> B4;
+  B3 -> B1;
+}

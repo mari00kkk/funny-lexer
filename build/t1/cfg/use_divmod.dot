@@ -1,0 +1,3 @@
+digraph "use_divmod" {
+  B0 [shape=box,label="B0: q, m = call divmod([a b])\l%t2 = q * 100\l%t3 = %t2 + m\lr = %t3\lreturn [r]"];
+}
