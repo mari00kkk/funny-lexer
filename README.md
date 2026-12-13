@@ -27,3 +27,13 @@ java -cp build/classes Arith sum_to 100        # 5050
 
 Подробности, формат диагностик, оптимизации, отображение типов на JVM, тесты и
 ограничения — в [docs/t1.md](docs/t1.md).
+
+## Финал: LLVM, verify, validate
+
+`funnyc llvm | verify | validate` — LLVM-бэкенд, доказательство спецификаций через wp и Z3,
+проверка оптимизаций решателем. См. [docs/tfinal.md](docs/tfinal.md).
+
+## Логика Хоара и слабые предусловия (HW6)
+
+Спецификации, вычисление wp и доказательства — в [docs/hw6.md](docs/hw6.md),
+код — в [examples/hw6/hoare.fun](examples/hw6/hoare.fun).
